@@ -25,6 +25,7 @@ import (
 )
 
 var ticket = regexp.MustCompile("^/user/ticket/[0-9]+$")
+var alias = regexp.MustCompile("^/sub/oa1[.][a-f0-9]{64}$")
 var token = regexp.MustCompile("^[a-zA-Z0-9_.-]+$")
 var single = regexp.MustCompile("^[a-zA-Z0-9_-]{16}$")
 
@@ -100,7 +101,7 @@ func allowed(method, p string, ssp bool) bool {
 	}
 	if ssp {
 		switch method + " " + p {
-		case "POST /auth/send", "POST /auth/register", "POST /getChargeLog", "POST /getuserinviteinfo", "GET /getusershops", "POST /getNewSubToken", "POST /getnewsubtoken",
+		case "POST /auth/send", "POST /auth/register", "POST /getChargeLog", "POST /getuserinviteinfo", "GET /getusershops", "GET /getnewsubtoken", "GET /getnodelist", "GET /getallresourse", "GET /getCaptcha", "GET /globalconfig",
 			"GET /user/ajax_data/table/paylist", "GET /user/ajax_data/table/shop", "GET /user/ajax_data/table/ticket", "GET /user/ajax_data/table/traffic_log",
 			"POST /user/buy", "POST /user/buy_traffic_package", "POST /user/checkin", "POST /user/coupon_check", "POST /user/password", "POST /user/payment/purchase", "POST /user/ticket", "GET /user/ticket", "POST /auth/login", "POST /auth/device/refresh", "GET /logout", "GET /user/logout", "GET /getuserinfo":
 			return true
@@ -115,6 +116,9 @@ func allowed(method, p string, ssp bool) bool {
 			return token.MatchString(p[6:])
 		}
 	} else {
+		if method == "GET" && alias.MatchString(p) {
+			return true
+		}
 		switch method + " " + p {
 		case "POST /api/v1/passport/auth/login", "GET /api/v1/user/getSubscribe", "GET /api/v1/user/server/fetch", "GET /api/v1/client/subscribe":
 			return true

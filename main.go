@@ -5,8 +5,10 @@ import (
 	"EZ-Encrypt-Middleware/proxy"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 
 	"github.com/gin-contrib/cors"
@@ -110,7 +112,9 @@ func main() {
 	if config.AppConfig.PathPrefix != "" {
 		log.Printf("路径前缀: %s", config.AppConfig.PathPrefix)
 	}
-	r.Run(":" + port)
+	if err := r.Run(net.JoinHostPort(os.Getenv("LISTEN_HOST"), port)); err != nil {
+		log.Fatal(err)
+	}
 }
 
 func handlePaymentNotify(c *gin.Context) {

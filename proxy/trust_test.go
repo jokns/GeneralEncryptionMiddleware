@@ -91,7 +91,7 @@ func TestAllowlist(t *testing.T) {
 			t.Fatal(p)
 		}
 	}
-	if allowed("GET", "/auth/login", true) || !allowed("GET", "/link/oa1.test", true) {
+	if !allowed("GET", "/getnewsubtoken", true) || allowed("POST", "/getNewSubToken", true) || allowed("GET", "/auth/login", true) || !allowed("GET", "/link/oa1.test", true) {
 		t.Fatal("route")
 	}
 }
