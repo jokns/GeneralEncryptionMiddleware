@@ -62,10 +62,11 @@ func source(r *http.Request) (string, string) {
 			return "", "unknown"
 		}
 	}
+	ip = ip.Unmap()
 	if ip.IsUnspecified() || ip.IsMulticast() {
 		return "", "unknown"
 	}
-	return ip.Unmap().String(), kind
+	return ip.String(), kind
 }
 
 func clean(h http.Header) {
@@ -199,6 +200,12 @@ func Forward(w http.ResponseWriter, r *http.Request, target *url.URL, decrypted 
 			http.Error(w, "headers", 400)
 			return
 		}
+		// Old clients can carry validators from another audience or policy revision.
+		if r.Method == http.MethodGet {
+			r.Header.Del("If-None-Match")
+			r.Header.Del("If-Modified-Since")
+			r.Header.Set("Cache-Control", "no-cache")
+		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
 		if err != nil {
 			http.Error(w, "body", 413)
@@ -230,6 +237,14 @@ func Forward(w http.ResponseWriter, r *http.Request, target *url.URL, decrypted 
 	}}
 	if decrypted {
 		proxy.ModifyResponse = func(resp *http.Response) error {
+			if protected {
+				resp.Header.Set("Cache-Control", "private, no-store")
+				resp.Header.Del("ETag")
+				resp.Header.Del("Last-Modified")
+				if resp.StatusCode == http.StatusNotModified {
+					return errors.New("protected response requires fresh content")
+				}
+			}
 			for k := range resp.Header {
 				if strings.HasPrefix(strings.ToLower(k), "access-control-") {
 					delete(resp.Header, k)

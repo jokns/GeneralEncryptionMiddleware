@@ -57,3 +57,7 @@ method | RequestURI | SHA256(body) | SHA256(Authorization) | SHA256(Cookie) | IV
 ## 维护检查单
 
 新增协议或外部源要同时注册资源键、管理清单、初始权限、节点列表、主备订阅、渲染模板和审计。变更路径要对照两代客户端、Go 允许表和面板路由。修改票据或签名字段需增加版本并保留在途窗口。排查故障按请求 ID 查询脱敏事件，不能记录完整 URL、查询、密钥、Cookie、认证证明或节点凭据。新增测试至少含未配置、旧 UA、伪造 UA、双重拒绝、关闭回退、重复兑换和独立撤销。
+
+## 本次复查补充
+
+启用面板保护后，受保护 GET 不向上游发送旧 If-None-Match 或 If-Modified-Since。受保护响应统一 private, no-store，移除 ETag 和 Last-Modified。若上游仍返回 304，网关按上游错误返回 502，客户端不得重用旧身份缓存。未启用保护时维持原行为。受信边缘返回的映射 IPv4 先归一化再判断未指定地址及组播。使用 go test -count=1 ./...、go vet ./... 和独立 Redis 的 tests/contract.sh 复测。启用前清空旧 CDN、镜像和设备缓存，已有离线快照不能由此远程收回。

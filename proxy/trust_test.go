@@ -23,6 +23,7 @@ func TestSource(t *testing.T) {
 		{"192.0.2.1:443", "X-Edge-IP", "198.51.100.1:44", ""},
 		{"192.0.2.1:443", "X-Edge-IP", "198.51.100.1, 127.0.0.1", ""},
 		{"192.0.2.1:443", "X-Forwarded-For", "198.51.100.1", ""},
+		{"192.0.2.1:443", "X-Edge-IP", "::ffff:0.0.0.0", ""},
 	} {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.RemoteAddr = c.peer
@@ -93,5 +94,46 @@ func TestAllowlist(t *testing.T) {
 	}
 	if !allowed("GET", "/getnewsubtoken", true) || allowed("POST", "/getNewSubToken", true) || allowed("GET", "/auth/login", true) || !allowed("GET", "/link/oa1.test", true) {
 		t.Fatal("route")
+	}
+}
+
+func TestProtectedCache(t *testing.T) {
+	t.Setenv("ACCESS_SITE", "fixture")
+	t.Setenv("ACCESS_GATEWAY", "gateway")
+	t.Setenv("ACCESS_KID", "test")
+	t.Setenv("ACCESS_SECRET", strings.Repeat("01", 32))
+	for _, tc := range []struct {
+		panel      string
+		code, want int
+	}{{"ssp", 200, 200}, {"ssp", 304, 502}, {"", 304, 304}} {
+		t.Setenv("ACCESS_PANEL", tc.panel)
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			for _, header := range []string{"If-None-Match", "If-Modified-Since"} {
+				if (r.Header.Get(header) == "") != (tc.panel != "") {
+					t.Error(header)
+				}
+			}
+			w.Header().Set("Cache-Control", "public")
+			w.Header().Set("ETag", "old")
+			w.WriteHeader(tc.code)
+		}))
+		target, _ := url.Parse(backend.URL + "/getnodelist")
+		config.AppConfig = &config.Config{BackendAPIURL: backend.URL}
+		r := httptest.NewRequest("GET", "/gw", nil)
+		r.Header.Set("X-IV", "0123456789abcdef")
+		r.Header.Set("If-None-Match", "old")
+		r.Header.Set("If-Modified-Since", "old")
+		w := httptest.NewRecorder()
+		Forward(w, r, target, true, nil)
+		backend.Close()
+		if w.Code != tc.want {
+			t.Fatal(w.Code)
+		}
+		if tc.want == 200 && (w.Header().Get("ETag") != "" || w.Header().Get("Cache-Control") != "private, no-store") {
+			t.Fatal("cache isolation")
+		}
+		if tc.panel == "" && w.Header().Get("ETag") != "old" {
+			t.Fatal("legacy validators changed")
+		}
 	}
 }
