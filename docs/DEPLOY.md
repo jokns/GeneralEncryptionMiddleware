@@ -228,7 +228,85 @@ ALLOWED_PAYMENT_NOTIFY_PATHS=
 - [客户端 apiSettings](subscription-access-v1.3/examples/xb-client.json) 的 urls 指向上述 origin，key 填 XB 的 AES_KEY，path 填 /gw，subscriptionPrefix 填 /sub。
 - GET /api/v1/user/getSubscribe 和独立池下载必须保留单个非空 User-Agent。下载解密路径为 /sub/xb-access/oa1. 加 64 位小写十六进制票据，不带查询参数。普通登录成功不能证明独立池验签通过。
 
-## 5. systemd 守护
+## 5. 启动网关（两种方式选一种）
+
+同一实例只能由一个管理器启动。使用 aaPanel 的用户按 5.1 操作后直接进入第 6 节。使用系统服务的用户跳到 5.2。
+
+### 5.1 aaPanel / 宝塔 Supervisor
+
+#### 第一步：安装插件并检查文件
+
+在 aaPanel 的 App Store（软件商店）搜索 Supervisor，安装后打开 Settings（设置），确认 Supervisor 服务正在运行，并检查其开机启动设置。已有插件时沿用现有服务。不同版本的菜单名称可能略有差异。
+
+完成第 3 节安装和第 4 节配置后，在面板终端以 root 执行以下检查。只需修改第一行，SSP 选 `ssp`，V3Board 选 `v3`，XBoard 选 `xb`。
+
+```bash
+panel=ssp
+dir="/opt/gem-$panel"
+account="gem$panel"
+id "$account" && runuser -u "$account" -- sh -c '
+  cd "$1" && test -x ./gateway && test -r ./.env && test -s ./.env
+' sh "$dir" && echo "目录、程序和配置权限检查通过"
+```
+
+未显示通过时先检查第 3 节的用户、目录和权限。程序名应为 gateway，配置文件名为 .env（文件管理器中需显示隐藏文件）。不要把工作目录放在公开网站根目录下。
+
+**从 systemd 切换时**，先确认原服务名并安排短暂停机。仅对已经由 systemd 管理的目标实例执行以下命令。全新安装跳过此步。
+
+```bash
+# 沿用上面的 panel 变量，同一终端执行
+systemctl disable --now "gem-$panel.service"
+ss -lntp | grep -E ':(18354|18355|18356)\b' || true
+```
+
+确认目标端口已释放。其他实例可以继续运行。保留原 unit 文件便于回退。
+
+#### 第二步：添加守护进程
+
+打开 Supervisor → Add Daemon（添加守护进程），按所选面板**纵向复制一列**。三站并行时添加三条记录。若用户下拉列表没有对应账号，先确认系统账号已创建并刷新插件。仍无法选择时按 5.2 运行，避免以 root 启动网关。
+
+| 表单字段 | SSP | V3Board | XBoard |
+|---|---|---|---|
+| 名称 Name | `gem-ssp` | `gem-v3` | `gem-xb` |
+| 启动用户 User | `gemssp` | `gemv3` | `gemxb` |
+| 运行目录 Run directory | `/opt/gem-ssp` | `/opt/gem-v3` | `/opt/gem-xb` |
+| 启动命令 Start command | `/opt/gem-ssp/gateway` | `/opt/gem-v3/gateway` | `/opt/gem-xb/gateway` |
+| 进程数量 Processes | 1 | 1 | 1 |
+| 备注（可选） | SSP 18354 | V3B 18355 | XB 18356 |
+
+**运行目录必须是 .env 所在目录**。启动命令只填程序绝对路径，不加 nohup、&、sudo 或密钥。环境变量栏留空，避免覆盖 .env。进程数量固定为 1，多个进程会争用同一端口。
+
+若插件提供高级设置，按下表填写。只有基础表单时，保存后通过任务配置核对对应项，避免重复添加同名任务。
+
+| Supervisor 参数 | 建议值 | 用途 |
+|---|---|---|
+| autostart | true | Supervisor 启动时拉起该任务 |
+| autorestart | true | 进入运行状态后意外退出时重新拉起，手动停止仍有效 |
+| startsecs | 5 | 持续运行 5 秒后判定启动成功 |
+| startretries | 3 | 启动阶段连续失败时的重试次数 |
+
+#### 第三步：启动与验证
+
+保存后查看该任务。若为 STOPPED，点击启动。等待超过 5 秒，刷新确认状态为 RUNNING。在终端按所选实例修改端口。
+
+```bash
+# SSP 18354，V3Board 18355，XBoard 18356
+port=18354
+ss -lntp "sport = :$port"
+curl -i --max-time 5 "http://127.0.0.1:$port/gw/probe"
+```
+
+预期仅监听 127.0.0.1，探测返回 HTTP 400 并提示缺少 X-IV。说明入口收到请求，仍需按第 6 至 8 节验证 HTTPS、登录和订阅。下次服务器重启后复查 Supervisor 服务、任务状态和端口，确认开机自启生效。
+
+#### 第四步：日志、更新与回退
+
+- **BACKOFF / FATAL**：打开该任务的错误日志。找不到 .env 时检查运行目录和文件读取权限，permission denied 时核对用户和可执行权限，address already in use 时检查旧服务及进程数量。修正后手动启动任务。
+- **改配置或更新程序**：按第 9 节备份和替换文件，再在 Supervisor 列表中重启对应的单条任务，复查端口及探测结果。不要重启整个 Supervisor，以免打断其他业务。
+- **退回原 systemd 服务**：先停止该任务并关闭其自动启动，或备份任务设置后移除这一条守护记录。确认端口释放，原 unit 仍在且指向正确目录后，执行 `systemctl enable --now gem-ssp.service`（按实例替换服务名）。重新探测，确认没有双重启动。
+
+参考 [Supervisor 进程配置参数](https://supervisord.org/configuration.html#program-x-section-settings)。
+
+### 5.2 systemd 守护
 
 创建 `/etc/systemd/system/gem-ssp.service`。
 
@@ -351,7 +429,7 @@ curl -i https://gateway.example.com/outside
 
 ## 9. 更新、轮换与回滚
 
-- 更新前将二进制和 .env 备份到仅 root 可读的版本目录，保留旧入口。按第 3 节在干净源码目录检出目标提交并测试。安装新文件为 gateway.new，权限与原文件相同，同目录重命名替换后执行 `systemctl restart gem-ssp`，重复第 8 节。仅修改 .env 也需重启。
+- 更新前将二进制和 .env 备份到仅 root 可读的版本目录，保留旧入口。按第 3 节在干净源码目录检出目标提交并测试。安装新文件为 gateway.new，权限与原文件相同，同目录重命名替换后，aaPanel 用户在 Supervisor 中重启对应任务，systemd 用户执行 `systemctl restart gem-ssp`（按实例替换服务名），重复第 8 节。仅修改 .env 也需重启。
 - 轮换 HMAC 时先在面板新增 kid 和密钥，更新网关 ACCESS_KID 和 ACCESS_SECRET，验证后待旧请求窗口结束再删除旧项。密钥泄露时立即撤销。AES 变更需协调客户端，建议并行保留旧实例。
 - 回退前冻结扩围，先在旧权限体系隔离专属节点及备用源。独立下发[关闭配置](subscription-access-v1.3/examples/ssp-off.json)，停止签发（issue=false），保留验签及网关直到旧设备切回、在途票据过期或撤销。再切 off，恢复匹配的旧二进制和配置，重启并复测。保留数据库、site 和原 UA 设置，不直接删表或清空授权。
 
