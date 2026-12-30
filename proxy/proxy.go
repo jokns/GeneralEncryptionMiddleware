@@ -7,8 +7,8 @@ import (
 	"encoding/base64"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -22,7 +22,7 @@ func ProxyHandler(c *gin.Context) {
 	encodedPath := strings.TrimPrefix(fullPath, "/")
 
 	iv := c.GetHeader("X-IV")
-	if iv == "" {
+	if len(c.Request.Header.Values("X-IV")) != 1 || len(iv) != 16 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "缺少X-IV请求头"})
 		return
 	}
@@ -35,14 +35,26 @@ func ProxyHandler(c *gin.Context) {
 
 	decryptedPath := utils.Decryption(string(encryptedPath), iv)
 
-	backendURL := config.AppConfig.BackendAPIURL
+	backendURL := strings.TrimRight(config.AppConfig.BackendAPIURL, "/")
 
+	if !strings.HasPrefix(decryptedPath, "/") || strings.HasPrefix(decryptedPath, "//") {
+		c.AbortWithStatus(400)
+		return
+	}
 	var targetURL string
 	subPrefix := config.AppConfig.SubscriptionPrefix
-	if subPrefix != "" && strings.HasPrefix(decryptedPath, subPrefix+"/") {
+	if os.Getenv("ACCESS_PANEL") == "ssp" {
+		if c.Request.URL.RawQuery != "" {
+			c.AbortWithStatus(400)
+			return
+		}
+		targetURL = backendURL + decryptedPath
+	} else if subPrefix != "" && strings.HasPrefix(decryptedPath, subPrefix+"/") {
 		// 订阅请求：去掉标记前缀，直接转发（不拼 API_PREFIX）
 		realPath := strings.TrimPrefix(decryptedPath, subPrefix)
 		targetURL = backendURL + realPath
+	} else if os.Getenv("ACCESS_PANEL") == "v3" && strings.HasPrefix(decryptedPath, config.AppConfig.ApiPrefix+"/") {
+		targetURL = backendURL + decryptedPath
 	} else {
 		// 普通 API 请求：拼上可配置的 API 前缀
 		targetURL = backendURL + config.AppConfig.ApiPrefix + decryptedPath
@@ -54,8 +66,13 @@ func ProxyHandler(c *gin.Context) {
 		return
 	}
 
-	proxy := httputil.NewSingleHostReverseProxy(target)
-
+	if os.Getenv("ACCESS_PANEL") == "v3" && c.Request.URL.RawQuery != "" {
+		if target.RawQuery != "" {
+			c.AbortWithStatus(400)
+			return
+		}
+		target.RawQuery = c.Request.URL.RawQuery
+	}
 	timeout := 30 * time.Second
 	if config.AppConfig.RequestTimeout != "" {
 		if t, err := time.ParseDuration(config.AppConfig.RequestTimeout + "ms"); err == nil {
@@ -63,7 +80,7 @@ func ProxyHandler(c *gin.Context) {
 		}
 	}
 
-	proxy.Transport = &http.Transport{
+	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{
 			Timeout:   timeout,
@@ -76,30 +93,7 @@ func ProxyHandler(c *gin.Context) {
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 
-	// 修改请求以转发到解密后的路径
-	proxy.Director = func(req *http.Request) {
-		req.URL.Scheme = target.Scheme
-		req.URL.Host = target.Host
-		req.URL.Path = target.Path
-		req.URL.RawQuery = target.RawQuery
-		req.Host = target.Host
-
-		req.Header.Del("X-IV")
-
-		ctx, cancel := context.WithTimeout(req.Context(), timeout)
-		req = req.WithContext(ctx)
-		defer cancel()
-	}
-
-	proxy.ModifyResponse = func(resp *http.Response) error {
-		resp.Header.Del("Access-Control-Allow-Origin")
-		resp.Header.Del("Access-Control-Allow-Credentials")
-		resp.Header.Del("Access-Control-Allow-Headers")
-		resp.Header.Del("Access-Control-Allow-Methods")
-		resp.Header.Del("Access-Control-Max-Age")
-
-		return nil
-	}
-
-	proxy.ServeHTTP(c.Writer, c.Request)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
+	defer cancel()
+	Forward(c.Writer, c.Request.WithContext(ctx), target, true, transport)
 }
