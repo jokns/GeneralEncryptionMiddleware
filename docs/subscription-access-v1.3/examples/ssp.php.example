@@ -1,0 +1,9 @@
+<?php
+// Merge this block into the existing PHP configuration. The placeholder is not a working key.
+$_ENV['subscriptionAccess'] = [
+    'site'=>'metron-test', 'mode'=>'off', 'users'=>[42],
+    'issue'=>false, 'strict'=>true, 'ttl'=>300, 'reuse'=>60,
+    'peers'=>['127.0.0.1'],
+    'keys'=>['edge01'=>['k01'=>'REPLACE_WITH_64_HEX_DIGITS']],
+    'revision'=>1, 'profiles'=>[]
+];
