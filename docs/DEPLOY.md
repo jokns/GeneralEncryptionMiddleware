@@ -54,37 +54,259 @@ test -e .env || install -o root -g gemssp -m 0640 /dev/null .env
 
 以上为本机架构构建。异机构建需匹配目标 GOARCH（amd64 或 arm64）。不要在含生产密钥的目录运行 build.sh，它会复制 .env 到 dist/.env.example。
 
-## 4. 配置 SSP 实例
+## 4. 配置 SSP、V3Board 和 XBoard 实例
 
-编辑 `/opt/gem-ssp/.env`，替换两处密钥占位符。以下假设 Nginx 通过 IPv4 回环访问网关。面板未准备好前不要切换客户端。
+只部署一种面板时，复制对应的一整段到该实例的 `.env`。第 2 节的 SSP 数据库和 PHP 操作仅用于 SSP。V3Board 和 XBoard 请按下方各自的面板步骤准备。三站并行时，从第 3 节安装命令开始，按表替换目录、系统用户、服务名和端口。第 5、6、8、9 节中的命令也要同步替换。
+
+| 面板 | 配置文件 | 系统用户 / 服务 | Nginx 上游 | 客户端网关源 |
+|---|---|---|---|---|
+| SSP | /opt/gem-ssp/.env | gemssp / gem-ssp | 127.0.0.1:18354 | https://gateway.example.com |
+| V3Board | /opt/gem-v3/.env | gemv3 / gem-v3 | 127.0.0.1:18355 | https://v3-gw.example.com |
+| XBoard | /opt/gem-xb/.env | gemxb / gem-xb | 127.0.0.1:18356 | https://xb-gw.example.com |
+
+示例均为同机 Nginx 转发到 Go。替换示例域名及两个密钥占位符，每站分别生成密钥。客户端只持有 AES_KEY。网关读取工作目录下的 .env，进程环境变量优先。修改后重启对应服务，面板准备好后再切换客户端。
+
+### 4.1 SSPanel-Metron-Next
+
+`/opt/gem-ssp/.env`
 
 ```dotenv
+# Nginx 与网关同机，仅监听 IPv4 回环
 LISTEN_HOST=127.0.0.1
+# 本实例监听端口，与 Nginx proxy_pass 一致
 PORT=18354
+# 面板回源根地址，保留实际子目录，末尾不加斜杠，不含 API 前缀
 BACKEND_API_URL=https://origin.example.com/root
+# 公网入口路径，须与客户端及 Nginx location 匹配
 PATH_PREFIX=/gw
+# SSP 跳过 API 前缀，保持空值
 API_PREFIX=
+# SSP 不处理此标记，下载直接使用 /link/{token}
 SUBSCRIPTION_PREFIX=/sub
+# 客户端路径密钥，16 个可打印 ASCII 字符，已有客户端须保持一致
 AES_KEY=REPLACE_16_ASCII
+# SSP 专用签名模式，拒绝 /api/*
 ACCESS_PANEL=ssp
+# 站点唯一 ID，须与面板一致，上线后保持固定
 ACCESS_SITE=metron-test
+# 网关 ID，对应面板 keys 的第一层键
 ACCESS_GATEWAY=edge01
+# 密钥版本 ID，对应 keys 的第二层键，轮换时更换
 ACCESS_KID=k01
+# 服务端签名密钥，openssl rand -hex 32 生成，填入面板对应键值
 ACCESS_SECRET=REPLACE_WITH_64_HEX_DIGITS
+# 仅信任直接上游 Nginx，由它覆盖 X-Edge-IP，多段用英文逗号分隔
 ACCESS_PROXY_CIDRS=127.0.0.1/32
+# 仅 Cloudflare 直接连接 Go 时填写可信网段，经过 Nginx 时留空
 ACCESS_CF_CIDRS=
+# 额外静态路由，默认留空，面板同步支持后可填 GET /custom-sub
 ACCESS_ROUTES=
+# 填浏览器来源以启用下方白名单，星号会放行全部来源
 CORS_ORIGIN=https://panel.example.com
+# 实际允许的 Origin，含协议，不含路径，多项用英文逗号分隔
 ALLOWED_ORIGINS=https://panel.example.com
+# 加密请求回源超时，单位毫秒，30000 为 30 秒
 REQUEST_TIMEOUT=30000
+# 请求日志开关，生产关闭以免记录敏感路径
 ENABLE_LOGGING=false
+# 调试模式，生产关闭
 DEBUG_MODE=false
+# 免加密支付回调的精确路径，多个用英文逗号分隔，走原站时留空
 ALLOWED_PAYMENT_NOTIFY_PATHS=
 ```
 
-网关从工作目录加载 .env，进程已有环境变量优先。修改后重启。CORS 填浏览器实际 Origin，不含路径，原生客户端无需补 Origin。保留默认路由表，额外静态路由仅在面板同步支持时按方法逐项填写，如 `GET /custom-sub`。完整规则见 [trust.go](../proxy/trust.go)。
+面板使用第 2 节的配置，客户端见第 7 节。登录解密后应为 POST /auth/login，原站位于 /root 时最终回源 /root/auth/login。
 
-## 5. systemd 守护
+### 4.2 V3Board（V3B）
+
+`/opt/gem-v3/.env`
+
+```dotenv
+# Nginx 与网关同机，仅监听 IPv4 回环
+LISTEN_HOST=127.0.0.1
+# 本实例监听端口，与 Nginx proxy_pass 一致
+PORT=18355
+# 面板回源根地址，保留实际子目录，末尾不加斜杠，不含 API 前缀
+BACKEND_API_URL=https://v3-origin.example.com
+# 公网入口路径，须与客户端及 Nginx location 匹配
+PATH_PREFIX=/gw
+# 普通 API 前缀，完整路径已含该前缀时不会重复拼接
+API_PREFIX=/api/v1
+# 完整订阅路径的标记，与客户端一致，转发时去掉 /sub
+SUBSCRIPTION_PREFIX=/sub
+# 客户端路径密钥，16 个可打印 ASCII 字符，已有客户端须保持一致
+AES_KEY=REPLACE_16_ASCII
+# V3Board 签名模式，值为 v3，不能写 v3b
+ACCESS_PANEL=v3
+# 站点唯一 ID，须与面板一致，上线后保持固定
+ACCESS_SITE=v3-test
+# 网关 ID，对应面板 keys 的第一层键
+ACCESS_GATEWAY=edge01
+# 密钥版本 ID，对应 keys 的第二层键，轮换时更换
+ACCESS_KID=k01
+# 服务端签名密钥，openssl rand -hex 32 生成，填入面板对应键值
+ACCESS_SECRET=REPLACE_WITH_64_HEX_DIGITS
+# 仅信任直接上游 Nginx，由它覆盖 X-Edge-IP，多段用英文逗号分隔
+ACCESS_PROXY_CIDRS=127.0.0.1/32
+# 仅 Cloudflare 直接连接 Go 时填写可信网段，经过 Nginx 时留空
+ACCESS_CF_CIDRS=
+# 额外静态路由，默认留空，面板同步支持后可填 GET /custom-sub
+ACCESS_ROUTES=
+# 填浏览器来源以启用下方白名单，星号会放行全部来源
+CORS_ORIGIN=https://v3-panel.example.com
+# 实际允许的 Origin，含协议，不含路径，多项用英文逗号分隔
+ALLOWED_ORIGINS=https://v3-panel.example.com
+# 加密请求回源超时，单位毫秒，30000 为 30 秒
+REQUEST_TIMEOUT=30000
+# 请求日志开关，生产关闭以免记录敏感路径
+ENABLE_LOGGING=false
+# 调试模式，生产关闭
+DEBUG_MODE=false
+# 免加密支付回调的精确路径，多个用英文逗号分隔，走原站时留空
+ALLOWED_PAYMENT_NOTIFY_PATHS=
+```
+
+**V3Board 面板端** 先备份并按[安装步骤](subscription-access-v1.3/OPERATIONS.md)导入 database/subscription_access.sql，再将[面板参数](subscription-access-v1.3/examples/v3.env.example)合入 V3Board 自己的 .env。不要把网关整段复制到面板。
+
+- ACCESS_SITE 同为 v3-test。ACCESS_PEERS 填面板实际看到的网关传输对端 IP，不能直接照搬网关的 ACCESS_PROXY_CIDRS。
+- 面板填 `ACCESS_KEYS='{"edge01":{"k01":"REPLACE_WITH_64_HEX_DIGITS"}}'`，将占位符换成本网关 ACCESS_SECRET。改过网关 ID 或 kid 时同时改键名。
+- 首次保持 ACCESS_MODE=off、ACCESS_ISSUE=false、ACCESS_STRICT=false、ACCESS_ENCRYPT=false。保留已有 V2 响应加密配置。在面板目录运行 `php artisan config:clear` 和 `php artisan route:clear`，重载常驻进程。
+- 客户端网关源填 https://v3-gw.example.com ，路径 /gw，密钥填本站 AES_KEY。验证 GET /user/getSubscribe 回源 /api/v1/user/getSubscribe，GET /sub/api/v1/client/subscribe 回源 /api/v1/client/subscribe。
+
+### 4.3 XBoard（XB）
+
+`/opt/gem-xb/.env`
+
+```dotenv
+# Nginx 与网关同机，仅监听 IPv4 回环
+LISTEN_HOST=127.0.0.1
+# 本实例监听端口，与 Nginx proxy_pass 一致
+PORT=18356
+# 面板回源根地址，保留实际子目录，末尾不加斜杠，不含 API 前缀
+BACKEND_API_URL=https://xb-origin.example.com
+# 公网入口路径，须与客户端及 Nginx location 匹配
+PATH_PREFIX=/gw
+# 普通 API 前缀，完整路径已含该前缀时不会重复拼接
+API_PREFIX=/api/v1
+# 两代客户端独立池下载固定用 /sub，转发时去掉该标记
+SUBSCRIPTION_PREFIX=/sub
+# 客户端路径密钥，16 个可打印 ASCII 字符，已有客户端须保持一致
+AES_KEY=REPLACE_16_ASCII
+# XBoard 插件模式，仅签名 getSubscribe 和独立池下载
+ACCESS_PANEL=xb
+# 站点唯一 ID，须与面板一致，上线后保持固定
+ACCESS_SITE=xb-demo
+# 网关 ID，对应面板 keys 的第一层键
+ACCESS_GATEWAY=edge01
+# 密钥版本 ID，对应 keys 的第二层键，轮换时更换
+ACCESS_KID=k01
+# 服务端签名密钥，openssl rand -hex 32 生成，填入面板对应键值
+ACCESS_SECRET=REPLACE_WITH_64_HEX_DIGITS
+# 仅信任直接上游 Nginx，由它覆盖 X-Edge-IP，多段用英文逗号分隔
+ACCESS_PROXY_CIDRS=127.0.0.1/32
+# 仅 Cloudflare 直接连接 Go 时填写可信网段，经过 Nginx 时留空
+ACCESS_CF_CIDRS=
+# XB 使用固定签名范围，此项留空，不能扩展 XB 签名路由
+ACCESS_ROUTES=
+# 填浏览器来源以启用下方白名单，星号会放行全部来源
+CORS_ORIGIN=https://xb-panel.example.com
+# 实际允许的 Origin，含协议，不含路径，多项用英文逗号分隔
+ALLOWED_ORIGINS=https://xb-panel.example.com
+# 加密请求回源超时，单位毫秒，30000 为 30 秒
+REQUEST_TIMEOUT=30000
+# 请求日志开关，生产关闭以免记录敏感路径
+ENABLE_LOGGING=false
+# 调试模式，生产关闭
+DEBUG_MODE=false
+# 免加密支付回调的精确路径，多个用英文逗号分隔，走原站时留空
+ALLOWED_PAYMENT_NOTIFY_PATHS=
+```
+
+**XBoard 面板端** 先按[插件手册](subscription-access-v1.3/XBOARD.md)安装或升级 SubscriptionAccess 1.1.0。后台按[插件示例](subscription-access-v1.3/examples/xb-plugin.json)设置 site 为 xb-demo、pool_mode 为 off、issue 为 false。
+
+- 每台面板在非公开路径 `storage/app/xb-access.json` 写入[信任配置](subscription-access-v1.3/examples/xb-access.json)。origin 填 https://xb-gw.example.com ，不带 /gw 或尾斜杠。site 与后台一致，peers 填面板实际看到的网关对端 IP，keys.edge01.k01 填 XB 网关 ACCESS_SECRET。仅允许运行账号读取。
+- [客户端 apiSettings](subscription-access-v1.3/examples/xb-client.json) 的 urls 指向上述 origin，key 填 XB 的 AES_KEY，path 填 /gw，subscriptionPrefix 填 /sub。
+- GET /api/v1/user/getSubscribe 和独立池下载必须保留单个非空 User-Agent。下载解密路径为 /sub/xb-access/oa1. 加 64 位小写十六进制票据，不带查询参数。普通登录成功不能证明独立池验签通过。
+
+## 5. 启动网关（两种方式选一种）
+
+同一实例只能由一个管理器启动。使用 aaPanel 的用户按 5.1 操作后直接进入第 6 节。使用系统服务的用户跳到 5.2。
+
+### 5.1 aaPanel / 宝塔 Supervisor
+
+#### 第一步：安装插件并检查文件
+
+在 aaPanel 的 App Store（软件商店）搜索 Supervisor，安装后打开 Settings（设置），确认 Supervisor 服务正在运行，并检查其开机启动设置。已有插件时沿用现有服务。不同版本的菜单名称可能略有差异。
+
+完成第 3 节安装和第 4 节配置后，在面板终端以 root 执行以下检查。只需修改第一行，SSP 选 `ssp`，V3Board 选 `v3`，XBoard 选 `xb`。
+
+```bash
+panel=ssp
+dir="/opt/gem-$panel"
+account="gem$panel"
+id "$account" && runuser -u "$account" -- sh -c '
+  cd "$1" && test -x ./gateway && test -r ./.env && test -s ./.env
+' sh "$dir" && echo "目录、程序和配置权限检查通过"
+```
+
+未显示通过时先检查第 3 节的用户、目录和权限。程序名应为 gateway，配置文件名为 .env（文件管理器中需显示隐藏文件）。不要把工作目录放在公开网站根目录下。
+
+**从 systemd 切换时**，先确认原服务名并安排短暂停机。仅对已经由 systemd 管理的目标实例执行以下命令。全新安装跳过此步。
+
+```bash
+# 沿用上面的 panel 变量，同一终端执行
+systemctl disable --now "gem-$panel.service"
+ss -lntp | grep -E ':(18354|18355|18356)\b' || true
+```
+
+确认目标端口已释放。其他实例可以继续运行。保留原 unit 文件便于回退。
+
+#### 第二步：添加守护进程
+
+打开 Supervisor → Add Daemon（添加守护进程），按所选面板**纵向复制一列**。三站并行时添加三条记录。若用户下拉列表没有对应账号，先确认系统账号已创建并刷新插件。仍无法选择时按 5.2 运行，避免以 root 启动网关。
+
+| 表单字段 | SSP | V3Board | XBoard |
+|---|---|---|---|
+| 名称 Name | `gem-ssp` | `gem-v3` | `gem-xb` |
+| 启动用户 User | `gemssp` | `gemv3` | `gemxb` |
+| 运行目录 Run directory | `/opt/gem-ssp` | `/opt/gem-v3` | `/opt/gem-xb` |
+| 启动命令 Start command | `/opt/gem-ssp/gateway` | `/opt/gem-v3/gateway` | `/opt/gem-xb/gateway` |
+| 进程数量 Processes | 1 | 1 | 1 |
+| 备注（可选） | SSP 18354 | V3B 18355 | XB 18356 |
+
+**运行目录必须是 .env 所在目录**。启动命令只填程序绝对路径，不加 nohup、&、sudo 或密钥。环境变量栏留空，避免覆盖 .env。进程数量固定为 1，多个进程会争用同一端口。
+
+若插件提供高级设置，按下表填写。只有基础表单时，保存后通过任务配置核对对应项，避免重复添加同名任务。
+
+| Supervisor 参数 | 建议值 | 用途 |
+|---|---|---|
+| autostart | true | Supervisor 启动时拉起该任务 |
+| autorestart | true | 进入运行状态后意外退出时重新拉起，手动停止仍有效 |
+| startsecs | 5 | 持续运行 5 秒后判定启动成功 |
+| startretries | 3 | 启动阶段连续失败时的重试次数 |
+
+#### 第三步：启动与验证
+
+保存后查看该任务。若为 STOPPED，点击启动。等待超过 5 秒，刷新确认状态为 RUNNING。在终端按所选实例修改端口。
+
+```bash
+# SSP 18354，V3Board 18355，XBoard 18356
+port=18354
+ss -lntp "sport = :$port"
+curl -i --max-time 5 "http://127.0.0.1:$port/gw/probe"
+```
+
+预期仅监听 127.0.0.1，探测返回 HTTP 400 并提示缺少 X-IV。说明入口收到请求，仍需按第 6 至 8 节验证 HTTPS、登录和订阅。下次服务器重启后复查 Supervisor 服务、任务状态和端口，确认开机自启生效。
+
+#### 第四步：日志、更新与回退
+
+- **BACKOFF / FATAL**：打开该任务的错误日志。找不到 .env 时检查运行目录和文件读取权限，permission denied 时核对用户和可执行权限，address already in use 时检查旧服务及进程数量。修正后手动启动任务。
+- **改配置或更新程序**：按第 9 节备份和替换文件，再在 Supervisor 列表中重启对应的单条任务，复查端口及探测结果。不要重启整个 Supervisor，以免打断其他业务。
+- **退回原 systemd 服务**：先停止该任务并关闭其自动启动，或备份任务设置后移除这一条守护记录。确认端口释放，原 unit 仍在且指向正确目录后，执行 `systemctl enable --now gem-ssp.service`（按实例替换服务名）。重新探测，确认没有双重启动。
+
+参考 [Supervisor 进程配置参数](https://supervisord.org/configuration.html#program-x-section-settings)。
+
+### 5.2 systemd 守护
 
 创建 `/etc/systemd/system/gem-ssp.service`。
 
@@ -207,7 +429,7 @@ curl -i https://gateway.example.com/outside
 
 ## 9. 更新、轮换与回滚
 
-- 更新前将二进制和 .env 备份到仅 root 可读的版本目录，保留旧入口。按第 3 节在干净源码目录检出目标提交并测试。安装新文件为 gateway.new，权限与原文件相同，同目录重命名替换后执行 `systemctl restart gem-ssp`，重复第 8 节。仅修改 .env 也需重启。
+- 更新前将二进制和 .env 备份到仅 root 可读的版本目录，保留旧入口。按第 3 节在干净源码目录检出目标提交并测试。安装新文件为 gateway.new，权限与原文件相同，同目录重命名替换后，aaPanel 用户在 Supervisor 中重启对应任务，systemd 用户执行 `systemctl restart gem-ssp`（按实例替换服务名），重复第 8 节。仅修改 .env 也需重启。
 - 轮换 HMAC 时先在面板新增 kid 和密钥，更新网关 ACCESS_KID 和 ACCESS_SECRET，验证后待旧请求窗口结束再删除旧项。密钥泄露时立即撤销。AES 变更需协调客户端，建议并行保留旧实例。
 - 回退前冻结扩围，先在旧权限体系隔离专属节点及备用源。独立下发[关闭配置](subscription-access-v1.3/examples/ssp-off.json)，停止签发（issue=false），保留验签及网关直到旧设备切回、在途票据过期或撤销。再切 off，恢复匹配的旧二进制和配置，重启并复测。保留数据库、site 和原 UA 设置，不直接删表或清空授权。
 
