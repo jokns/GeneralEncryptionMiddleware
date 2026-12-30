@@ -25,6 +25,7 @@ import (
 )
 
 var ticket = regexp.MustCompile("^/user/ticket/[0-9]+$")
+var poolDownload = regexp.MustCompile("^/xb-access/oa1[.][a-f0-9]{64}$")
 var alias = regexp.MustCompile("^/sub/oa1[.][a-f0-9]{64}$")
 var token = regexp.MustCompile("^[a-zA-Z0-9_.-]+$")
 var single = regexp.MustCompile("^[a-zA-Z0-9_-]{16}$")
@@ -149,6 +150,9 @@ func sign(r *http.Request, ip, kind, iv string, body []byte) error {
 	}
 	r.Header.Set("X-Gateway-IV", iv)
 	fields = append(fields, r.Method, r.URL.RequestURI(), digest(body), digest([]byte(r.Header.Get("Authorization"))), digest([]byte(r.Header.Get("Cookie"))), iv, os.Getenv("ACCESS_PANEL"))
+	if os.Getenv("ACCESS_PANEL") == "xb" {
+		fields = append(fields, digest([]byte(r.UserAgent())))
+	}
 	r.Header.Set("X-Gateway-Signature", mac(key, fields...))
 	return nil
 }
@@ -161,7 +165,8 @@ func Forward(w http.ResponseWriter, r *http.Request, target *url.URL, decrypted 
 		return
 	}
 	panel := os.Getenv("ACCESS_PANEL")
-	protected := decrypted && (panel == "ssp" || panel == "v3")
+	protected := decrypted && (panel == "ssp" || panel == "v3" || panel == "xb")
+	pool := false
 	ip, kind := source(r)
 	if ip == "" {
 		log.Print("client_ip=unknown")
@@ -186,7 +191,25 @@ func Forward(w http.ResponseWriter, r *http.Request, target *url.URL, decrypted 
 			http.Error(w, "path", 400)
 			return
 		}
-		if !allowed(r.Method, route, panel == "ssp") {
+		if panel == "xb" {
+			pool = poolDownload.MatchString(route)
+			// Never sign arbitrary routes or forward an invalid dedicated download as a public alias.
+			if strings.HasPrefix(route, "/xb-access/") && (!pool || r.Method != http.MethodGet || target.RawQuery != "" || target.ForceQuery) {
+				http.Error(w, "route", 404)
+				return
+			}
+			protected = r.Method == http.MethodGet && (pool || route == "/api/v1/user/getSubscribe")
+			if protected {
+				if len(r.Header.Values("User-Agent")) != 1 || r.UserAgent() == "" || len(r.Header.Values("X-IV")) != 1 || r.ContentLength != 0 {
+					http.Error(w, "request", 400)
+					return
+				}
+				if pool {
+					r.Header.Del("Cookie")
+					r.Header.Del("Authorization")
+				}
+			}
+		} else if !allowed(r.Method, route, panel == "ssp") {
 			if panel == "ssp" {
 				http.Error(w, "route", 404)
 				return
@@ -237,6 +260,14 @@ func Forward(w http.ResponseWriter, r *http.Request, target *url.URL, decrypted 
 	}}
 	if decrypted {
 		proxy.ModifyResponse = func(resp *http.Response) error {
+			if pool {
+				if resp.StatusCode < 400 && (resp.StatusCode != 200 || resp.Header.Get("X-XB-Pool") != "1") {
+					return errors.New("private subscription unavailable")
+				}
+				resp.Header.Del("X-XB-Pool")
+				resp.Header.Del("Location")
+				resp.Header.Del("Set-Cookie")
+			}
 			if protected {
 				resp.Header.Set("Cache-Control", "private, no-store")
 				resp.Header.Del("ETag")

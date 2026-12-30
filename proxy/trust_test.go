@@ -137,3 +137,46 @@ func TestProtectedCache(t *testing.T) {
 		}
 	}
 }
+
+func TestXBoardPrivateRoute(t *testing.T) {
+	t.Setenv("ACCESS_PANEL", "xb")
+	t.Setenv("ACCESS_SITE", "fixture")
+	t.Setenv("ACCESS_GATEWAY", "gateway")
+	t.Setenv("ACCESS_KID", "test")
+	t.Setenv("ACCESS_SECRET", strings.Repeat("01", 32))
+	path := "/xb-access/oa1." + strings.Repeat("a", 64)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != path || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Gateway-Signature") == "" || r.Header.Get("X-Gateway-Client-IP") != "198.51.100.2" {
+			t.Error("incorrect private request")
+		}
+		if r.UserAgent() == "fallback" {
+			io.WriteString(w, "public fallback")
+			return
+		}
+		w.Header().Set("X-XB-Pool", "1")
+		w.Header().Set("Set-Cookie", "testing")
+		io.WriteString(w, "subscription")
+	}))
+	defer backend.Close()
+	previous := config.AppConfig
+	defer func() { config.AppConfig = previous }()
+	config.AppConfig = &config.Config{BackendAPIURL: backend.URL}
+	for _, test := range []struct {
+		path, ua string
+		status   int
+	}{{path, "Atlas", 200}, {path, "fallback", 502}, {path + "x", "Atlas", 404}} {
+		r := httptest.NewRequest("GET", "/gw", nil)
+		r.RemoteAddr = "198.51.100.2:123"
+		r.Header.Set("X-IV", "0123456789abcdef")
+		r.Header.Set("User-Agent", test.ua)
+		r.Header.Set("Authorization", "test")
+		r.Header.Set("Cookie", "test=1")
+		r.Header.Set("X-Forwarded-For", "192.0.2.1")
+		w := httptest.NewRecorder()
+		target, _ := url.Parse(backend.URL + test.path)
+		Forward(w, r, target, true, nil)
+		if w.Code != test.status || w.Header().Get("Set-Cookie") != "" || strings.Contains(w.Body.String(), "fallback") || w.Code == 200 && !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+			t.Fatal(w.Code)
+		}
+	}
+}

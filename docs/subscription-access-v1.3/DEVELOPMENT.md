@@ -52,7 +52,7 @@ method | RequestURI | SHA256(body) | SHA256(Authorization) | SHA256(Cookie) | IV
 
 ### XBoard 独立插件
 
-只读核对 Xboard-master master d826a3b32f73bde24acce2a3ab033c6538ce121d。SubscriptionAccess 插件在 client.subscribe.servers 优先级 10000 观察普通候选。NodeExt 在前。RouteNotice 可预组装列表绕过，用户 ServerController 可直读 ServerService，核心先消费 token，早期 TrustProxies 和限流不能由此钩子修正。按任务书 4.5 限为观察。未改核心、vendor 或其他插件。若将来核心提供统一签票前、消费前、最终列表和停用隔离能力，应先补齐所有出口与停用测试，再讨论授权。XB 客户端仍沿用旧链路，2.0 的 xboard.rs 委托 V2BoardClient。
+[XBoard 1.1.0 维护者契约](XBOARD.md)记录两代客户端、网关签名、专用路由、原插件执行顺序和独立数据边界。旧 client.subscribe.servers 只观察普通节点，专属池不进入原始 ServerService。
 
 ## 维护检查单
 

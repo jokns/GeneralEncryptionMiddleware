@@ -1,0 +1,10 @@
+{
+  "observe": false,
+  "policy": "ua",
+  "overrides": "{}",
+  "site": "xb-demo",
+  "issue": false,
+  "pool_mode": "off",
+  "pool_users": "[17]",
+  "pool_policy": "both"
+}

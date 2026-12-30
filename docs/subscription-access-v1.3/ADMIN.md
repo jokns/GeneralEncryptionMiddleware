@@ -4,7 +4,7 @@
 
 V3Board 完成增量迁移并配置站点后，访问本站 /subscription-access-admin。输入管理 API 路径 /api/v1/实际安全路径，不带尾斜杠，使用当前管理员的 Authorization 会话值。页面只接受同源路径并禁止重定向。不要在共享机器保存凭据。权限由原 admin 中间件和控制器检查。原管理端的指定 UA 节点和外部源设置继续保留。
 
-SSP 以管理员登录后进入 /admin/subscription-access。浏览器须由 baseUrl 所在源打开，POST 校验 Origin 和 X-Access-Admin。出现 403 时先核对角色、站点配置和外层 HTTPS 域名。XB 仅在独立插件配置页观察，不能用此页面授权。
+SSP 以管理员登录后进入 /admin/subscription-access。浏览器须由 baseUrl 所在源打开，POST 校验 Origin 和 X-Access-Admin。出现 403 时先核对角色、站点配置和外层 HTTPS 域名。XB 独立节点池使用[插件配置和预览命令](XBOARD.md)，普通节点保持原规则。
 
 ![隔离浏览器中使用七个合成资源演示的 SSP 权限页](admin.png)
 

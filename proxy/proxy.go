@@ -53,7 +53,7 @@ func ProxyHandler(c *gin.Context) {
 		// 订阅请求：去掉标记前缀，直接转发（不拼 API_PREFIX）
 		realPath := strings.TrimPrefix(decryptedPath, subPrefix)
 		targetURL = backendURL + realPath
-	} else if os.Getenv("ACCESS_PANEL") == "v3" && strings.HasPrefix(decryptedPath, config.AppConfig.ApiPrefix+"/") {
+	} else if (os.Getenv("ACCESS_PANEL") == "v3" || os.Getenv("ACCESS_PANEL") == "xb") && strings.HasPrefix(decryptedPath, config.AppConfig.ApiPrefix+"/") {
 		targetURL = backendURL + decryptedPath
 	} else {
 		// 普通 API 请求：拼上可配置的 API 前缀
@@ -66,7 +66,7 @@ func ProxyHandler(c *gin.Context) {
 		return
 	}
 
-	if os.Getenv("ACCESS_PANEL") == "v3" && c.Request.URL.RawQuery != "" {
+	if (os.Getenv("ACCESS_PANEL") == "v3" || os.Getenv("ACCESS_PANEL") == "xb") && c.Request.URL.RawQuery != "" {
 		if target.RawQuery != "" {
 			c.AbortWithStatus(400)
 			return
