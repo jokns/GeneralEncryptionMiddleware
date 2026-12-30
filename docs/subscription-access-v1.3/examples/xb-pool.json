@@ -1,0 +1,16 @@
+[
+  {
+    "id": "vip-a",
+    "name": "VIP A",
+    "type": "trojan",
+    "host": "private-a.example.test",
+    "sni": "private-a.example.test",
+    "port": 443,
+    "groups": [2],
+    "plans": [1],
+    "users": [17],
+    "policy": "inherit",
+    "ua": ["Atlas", "Demo"],
+    "enabled": false
+  }
+]

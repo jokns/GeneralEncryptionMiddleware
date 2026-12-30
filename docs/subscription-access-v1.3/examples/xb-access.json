@@ -1,0 +1,6 @@
+{
+  "origin": "https://gateway.example.test",
+  "site": "xb-demo",
+  "peers": ["127.0.0.1"],
+  "keys": {"edge01": {"k01": "REPLACE_WITH_64_HEX_DIGITS"}}
+}

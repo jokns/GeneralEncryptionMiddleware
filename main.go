@@ -3,10 +3,12 @@ package main
 import (
 	"EZ-Encrypt-Middleware/config"
 	"EZ-Encrypt-Middleware/proxy"
+	"io"
 	"log"
+	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
+	"os"
 	"time"
 
 	"github.com/gin-contrib/cors"
@@ -23,7 +25,8 @@ func main() {
 	}
 
 	// Create Gin engine
-	r := gin.Default()
+	r := gin.New()
+	r.Use(gin.RecoveryWithWriter(io.Discard))
 
 	// Check if path prefix is configured
 	pathPrefix := config.AppConfig.PathPrefix
@@ -85,16 +88,8 @@ func main() {
 
 	if config.AppConfig.EnableLogging == "true" {
 		r.Use(func(c *gin.Context) {
-			log.Printf("请求: %s %s", c.Request.Method, c.Request.URL.Path)
-
 			c.Next()
-
-			status := c.Writer.Status()
-			if status >= 400 {
-				log.Printf("错误请求: %s %s Status: %d", c.Request.Method, c.Request.URL.Path, status)
-			} else {
-				log.Printf("响应: %s %s Status: %d", c.Request.Method, c.Request.URL.Path, status)
-			}
+			log.Printf("method=%s status=%d", c.Request.Method, c.Writer.Status())
 		})
 	}
 
@@ -117,7 +112,9 @@ func main() {
 	if config.AppConfig.PathPrefix != "" {
 		log.Printf("路径前缀: %s", config.AppConfig.PathPrefix)
 	}
-	r.Run(":" + port)
+	if err := r.Run(net.JoinHostPort(os.Getenv("LISTEN_HOST"), port)); err != nil {
+		log.Fatal(err)
+	}
 }
 
 func handlePaymentNotify(c *gin.Context) {
@@ -131,15 +128,6 @@ func handlePaymentNotify(c *gin.Context) {
 		return
 	}
 
-	proxy := httputil.NewSingleHostReverseProxy(target)
-
-	proxy.Director = func(req *http.Request) {
-		req.URL.Scheme = target.Scheme
-		req.URL.Host = target.Host
-		req.URL.Path = target.Path
-		req.URL.RawQuery = target.RawQuery
-		req.Host = target.Host
-	}
-
-	proxy.ServeHTTP(c.Writer, c.Request)
+	target.RawQuery = c.Request.URL.RawQuery
+	proxy.Forward(c.Writer, c.Request, target, false, nil)
 }

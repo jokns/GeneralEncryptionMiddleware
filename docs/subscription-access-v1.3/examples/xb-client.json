@@ -1,0 +1,8 @@
+{
+  "apiSettings": {
+    "urls": [{"url":"https://gateway.example.test","name":"XB"}],
+    "key": "",
+    "path": "/gw",
+    "subscriptionPrefix": "/sub"
+  }
+}

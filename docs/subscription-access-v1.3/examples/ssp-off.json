@@ -1,0 +1,24 @@
+{
+  "sspanelMetronConfig": {
+    "middleware": {
+      "enabled": false,
+      "issuerUrls": [
+        "https://panel.example.test/root"
+      ],
+      "gatewayUrls": [
+        "https://gateway.example.test",
+        "https://backup.example.test"
+      ],
+      "subscriptionGatewayUrls": [
+        "https://download.example.test",
+        "https://backup.example.test"
+      ],
+      "key": "0123456789abcdef",
+      "pathPrefix": "/gw"
+    },
+    "subscription": {
+      "enabled": false,
+      "sources": []
+    }
+  }
+}
