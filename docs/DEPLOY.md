@@ -1,0 +1,214 @@
+# 部署可信回源网关（v1.3）
+
+适用于本库 [PR #1](https://github.com/jokns/GeneralEncryptionMiddleware/pull/1) 合并版本 `2aeac03`。以下以 Debian 12、宝塔 Nginx、SSPanel-Metron-Next 和支持 SSP 中间件的 1.0 / 2.0 客户端为例。先部署到隔离测试站。合并网关代码不会自动更新面板、插件或客户端。
+
+## 1. 选对模式
+
+每个站点、每种面板单独运行一个进程。不同实例使用独立目录、端口、站点标识和密钥。已有服务保留原入口，新开测试域名。
+
+| ACCESS_PANEL | 解密后路径及处理 | 配套要求 |
+|---|---|---|
+| 空值 | 普通路径拼 API_PREFIX，带 /sub/ 的订阅去掉 /sub，不签名 | 旧客户端维持原配置 |
+| ssp | 直接拼入后端根地址，跳过 API_PREFIX 和订阅标记处理，拒绝 /api/* | 支持可信回源的 Metron 和 SSP 客户端 |
+| v3 | 默认 /api/v1，已有完整前缀时不重复拼接，/sub/ 标记用于完整订阅路径 | 配套 V3Board 验签及票据功能 |
+| xb | 只为 GET /api/v1/user/getSubscribe 和独立池下载签名 | 配套 XBoard 插件，见第 7 节 |
+
+只用表中小写值。拼错可能进入未签名流程。SSP 登录用 `POST /auth/login`，续期用 `POST /auth/device/refresh`，用户信息用 `GET /getuserinfo`，下载用 `GET /link/{token}`。若客户端发的是 `/api/v1/app/applogin`，改前缀无法接入 SSP 专用模式。网关不转换接口或返回格式。支付回调不参与签名，建议继续用原站入口。
+
+## 2. 准备域名、面板和密钥
+
+示例链路为客户端 → https://gateway.example.com/gw/密文 → 同机 Nginx → 127.0.0.1:18354 → https://origin.example.com/root 。逻辑面板地址为 https://panel.example.com/root 。部署时替换全部示例域名。站点装在根目录时去掉 /root。回源域名不能指回网关。
+
+1. 给入口签发有效证书，先用 DNS 直连测试。独立回源只允许网关出口访问，跨机用 HTTPS，原站保留原始 URI、查询、Authorization、Cookie、多个 Set-Cookie 和网络对端。公开入口丢弃外来 X-Gateway-* 与伪造转发头。两端校时，检查 `timedatectl status`。
+2. 备份面板数据库、配置、旧客户端配置和 Nginx 站点。按[面板安装与迁移](subscription-access-v1.3/OPERATIONS.md)核对配套版本、设备表和迁移记录。仅在确认尚未迁移的配套 SSP 测试库执行以下命令（在面板目录，用已配置的 MySQL 登录项和真实库名）。
+
+```bash
+composer install --no-interaction --prefer-dist
+mysql --login-path=ssp_test ssp_test -e "SHOW TABLES LIKE 'atlas_devices'"
+mysql --login-path=ssp_test ssp_test < sql/subscription_access.sql
+```
+
+3. 在安全终端分别执行 `openssl rand -hex 8` 生成 16 个 ASCII 字符的 AES_KEY，`openssl rand -hex 32` 生成 64 位十六进制 ACCESS_SECRET。已有客户端沿用其匹配的路径密钥。后者仅放在网关与面板，绝不下发客户端。不要把真密钥放在 Git、截图或工单。
+4. 将 [SSP 配置片段](subscription-access-v1.3/examples/ssp.php.example)合入面板 `config/.config.php`，不要重复 PHP 起始标签。site 填 metron-test，keys 下 edge01 → k01 填 ACCESS_SECRET，peers 填面板实际看到的网关传输对端 IP（跨机不要照抄 127.0.0.1）。先保持 mode=off、issue=false、strict=true，users 改成测试用户整数 ID。检查 baseUrl、authDriver 和数组加载，重载对应 PHP-FPM，确认旧登录和普通订阅正常。
+
+## 3. 编译和安装
+
+用已获本库读取权限的账号，在安装了 Go 1.24 或兼容新版、Git、CA 证书的 Linux 构建机执行。下例安装部分需要 root。宝塔已装 Nginx 时无需另装系统 Nginx。私库使用已授权 SSH 密钥，首次连接先核实主机指纹。
+
+```bash
+set -eu
+git clone git@github.com:jokns/GeneralEncryptionMiddleware.git gem-src
+cd gem-src
+git checkout --detach 2aeac035420df58c7701ff25d403aa6a94d78e5a
+go version
+go mod verify
+go test -count=1 ./...
+go vet ./...
+CGO_ENABLED=0 go build -trimpath -o gateway .
+id -u gemssp >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin gemssp
+install -d -o root -g gemssp -m 0750 /opt/gem-ssp
+install -o root -g gemssp -m 0750 gateway /opt/gem-ssp/gateway
+cd /opt/gem-ssp
+test -e .env || install -o root -g gemssp -m 0640 /dev/null .env
+```
+
+以上为本机架构构建。异机构建需匹配目标 GOARCH（amd64 或 arm64）。不要在含生产密钥的目录运行 build.sh，它会复制 .env 到 dist/.env.example。
+
+## 4. 配置 SSP 实例
+
+编辑 `/opt/gem-ssp/.env`，替换两处密钥占位符。以下假设 Nginx 通过 IPv4 回环访问网关。面板未准备好前不要切换客户端。
+
+```dotenv
+LISTEN_HOST=127.0.0.1
+PORT=18354
+BACKEND_API_URL=https://origin.example.com/root
+PATH_PREFIX=/gw
+API_PREFIX=
+SUBSCRIPTION_PREFIX=/sub
+AES_KEY=REPLACE_16_ASCII
+ACCESS_PANEL=ssp
+ACCESS_SITE=metron-test
+ACCESS_GATEWAY=edge01
+ACCESS_KID=k01
+ACCESS_SECRET=REPLACE_WITH_64_HEX_DIGITS
+ACCESS_PROXY_CIDRS=127.0.0.1/32
+ACCESS_CF_CIDRS=
+ACCESS_ROUTES=
+CORS_ORIGIN=https://panel.example.com
+ALLOWED_ORIGINS=https://panel.example.com
+REQUEST_TIMEOUT=30000
+ENABLE_LOGGING=false
+DEBUG_MODE=false
+ALLOWED_PAYMENT_NOTIFY_PATHS=
+```
+
+网关从工作目录加载 .env，进程已有环境变量优先。修改后重启。CORS 填浏览器实际 Origin，不含路径，原生客户端无需补 Origin。保留默认路由表，额外静态路由仅在面板同步支持时按方法逐项填写，如 `GET /custom-sub`。完整规则见 [trust.go](../proxy/trust.go)。
+
+## 5. systemd 守护
+
+创建 `/etc/systemd/system/gem-ssp.service`。
+
+```ini
+[Unit]
+Description=General Encryption Middleware for SSP
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gemssp
+Group=gemssp
+WorkingDirectory=/opt/gem-ssp
+ExecStart=/opt/gem-ssp/gateway
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+systemctl daemon-reload
+systemctl enable --now gem-ssp
+systemctl status gem-ssp --no-pager
+ss -lntp | grep ':18354'
+curl -i http://127.0.0.1:18354/gw/probe
+```
+
+应仅监听 127.0.0.1，探测返回 400 缺少 X-IV。这只证明进程接到请求。若启动失败，检查 `journalctl -u gem-ssp -n 50 --no-pager` 和 .env 读取权限。
+
+## 6. 宝塔 / Nginx 与真实 IP
+
+宝塔 → 网站 → 新建独立入口站 → SSL 配置证书 → 配置文件。在 HTTPS server 内加入以下内容。已有同名 location 时先合并，避免重复。不要启用 PHP、缓存或重写密文路径。proxy_pass 端口后不能加斜杠，否则 /gw/ 会被替换。
+
+```nginx
+# In an isolated HTTPS server block. Go trusts this proxy only.
+location ^~ /gw/ {
+    access_log off;
+    proxy_http_version 1.1;
+    proxy_pass http://127.0.0.1:18354;
+    proxy_set_header Host $host;
+    proxy_set_header Connection "";
+    proxy_set_header X-Edge-IP $remote_addr;
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header CF-Connecting-IP "";
+    proxy_next_upstream off;
+    proxy_cache off;
+    proxy_redirect off;
+}
+location / {
+    return 404;
+}
+```
+
+保留证书续签所需的验证路径。宝塔使用 `/www/server/nginx/sbin/nginx -t` 检查后在面板重载。系统版运行 `nginx -t && systemctl reload nginx`。关闭 CDN 缓存和重试，检查错误日志、APM 和源站日志不会保留完整 URI、令牌、请求或响应正文。
+
+| 网络结构 | IP 配置 |
+|---|---|
+| 用户 → Nginx → Go | 使用上例。Nginx 覆盖 X-Edge-IP，Go 只信任回环上一跳 |
+| Cloudflare → Nginx → Go | Nginx 只信任经核实的 Cloudflare 出口段，逐项 set_real_ip_from，使用 real_ip_header CF-Connecting-IP，限制源站访问并校验本域来源，拒绝缺失、重复或非法头。Go 仍只信任 Nginx |
+| Cloudflare 直接连接 Go | 仅限已有独立安全传输和来源隔离的部署。用 ACCESS_CF_CIDRS 指定直接上游，勿与 ACCESS_PROXY_CIDRS 重叠。本教程的回环监听不适用 |
+
+两组留空时 Go 取 TCP 对端，同机反代会看到回环地址。禁止信任全网。面板保留传输对端供 peers 校验，验签后核对业务 IP，避免重复还原。使用两条不同出口网络的测试设备，比对入口、面板登录及限流记录，并确认客户端自带的转发头不能改变结果。
+
+## 7. 客户端与其他面板
+
+**SSP** 在两代支持该功能的客户端分别合并 [开启示例](subscription-access-v1.3/examples/ssp-on.json)中的 `sspanelMetronConfig.middleware`。保留原 subscription.sources 和所有其他字段。单入口可按以下配置。
+
+```json
+{
+  "sspanelMetronConfig": {
+    "middleware": {
+      "enabled": true,
+      "issuerUrls": ["https://panel.example.com/root"],
+      "gatewayUrls": ["https://gateway.example.com"],
+      "subscriptionGatewayUrls": ["https://gateway.example.com"],
+      "key": "REPLACE_16_ASCII",
+      "pathPrefix": "/gw"
+    }
+  }
+}
+```
+
+key 对应 AES_KEY。issuerUrls 填账号所属逻辑面板，两个网关列表不含 /gw 或原站子目录。只添加已验证的同站备用入口。SSP 查询参数要随路径一起加密，外层不能带查询。旧全局开关不能代替 SSP 开关。iOS 合作接口保持原入口。
+
+**V3Board** 复制部署步骤到独立目录和服务，更换端口、域名、站点、凭据及 Nginx 上游。设置 ACCESS_PANEL=v3、API_PREFIX=/api/v1、SUBSCRIPTION_PREFIX=/sub。按[配套操作说明](subscription-access-v1.3/OPERATIONS.md)完成迁移、验签及可信代理配置，trusted_proxies 只填具体 IP。分别验证登录、getSubscribe、节点和下载。保留 NEXTIN 原域名及 URI，响应加密单独验收。
+
+**XBoard** 先按[独立池手册](subscription-access-v1.3/XBOARD.md)安装匹配插件，使用[独立实例模板](subscription-access-v1.3/examples/xb-gateway.env.example)和[客户端配置](subscription-access-v1.3/examples/xb-client.json)。另选端口，完成密钥配置后设置 ACCESS_PANEL=xb。禁止公网直达 /xb-access/。确认 Laravel 早期限流 IP 与签名一致。独立池下载成功需上游返回 200 和 X-XB-Pool: 1，网关会移除该内部标记。原生节点与独立池分开验收。
+
+## 8. 验收与排错
+
+```bash
+curl -i https://gateway.example.com/gw/probe
+curl -i https://gateway.example.com/outside
+```
+
+第一条预期 400 缺少 X-IV，第二条预期 404。不要用明文登录路径或真实订阅地址做探测。以下检查才覆盖业务链路。
+
+1. 先测旧包、配置缺失、关闭和非名单账号。保留独立于网关的远程配置通道。面板从 off 到 observe 比对原 UA、模板和节点数量。
+2. 只在测试副本切 gray，users 限定测试 ID。两代客户端分别验证登录、二步验证、Cookie、设备续期、普通订阅和主备切换。确认真实 IP 与权限均正确。
+3. 再启用 issue，检查新票下载、过期、撤销、重复请求限制及主备一致性。测试错误密钥、错误来源和跨站访问均无法获得专属资源。发现异常停止放量。未完成真机、TLS/CDN 和节点计费撤权验证前不要切 enforce。
+
+| 现象 | 优先检查 |
+|---|---|
+| 400 | 单个 16 字节 X-IV、AES_KEY、路径编码、SSP 外层查询及重复认证参数 |
+| 404 / route | /gw 是否保留、解密后方法和路径、是否误用 /api/* 或 /sub/link |
+| 413 | 受保护请求正文上限 4 MiB，另查 Nginx 限制 |
+| 503 source unavailable | 直接上游 CIDR、X-Edge-IP 是否单一且有效 |
+| 503 TLS required / signature unavailable | 跨机 HTTPS、站点与网关 ID、kid、64 位十六进制密钥 |
+| 502 | 服务端口、回源 DNS 和证书、受保护响应 304、XB 独立池成功标记 |
+| 面板拒绝或所有用户同一 IP | 核对 peers、时钟、原始 URI、密钥映射和可信代理顺序 |
+
+## 9. 更新、轮换与回滚
+
+- 更新前将二进制和 .env 备份到仅 root 可读的版本目录，保留旧入口。按第 3 节在干净源码目录检出目标提交并测试。安装新文件为 gateway.new，权限与原文件相同，同目录重命名替换后执行 `systemctl restart gem-ssp`，重复第 8 节。仅修改 .env 也需重启。
+- 轮换 HMAC 时先在面板新增 kid 和密钥，更新网关 ACCESS_KID 和 ACCESS_SECRET，验证后待旧请求窗口结束再删除旧项。密钥泄露时立即撤销。AES 变更需协调客户端，建议并行保留旧实例。
+- 回退前冻结扩围，先在旧权限体系隔离专属节点及备用源。独立下发[关闭配置](subscription-access-v1.3/examples/ssp-off.json)，停止签发（issue=false），保留验签及网关直到旧设备切回、在途票据过期或撤销。再切 off，恢复匹配的旧二进制和配置，重启并复测。保留数据库、site 和原 UA 设置，不直接删表或清空授权。
+
+更多细节见[验收记录](subscription-access-v1.3/TESTS.md)与[后台操作](subscription-access-v1.3/ADMIN.md)。
