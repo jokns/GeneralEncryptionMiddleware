@@ -2,7 +2,9 @@
 
 一个基于Go语言开发的API代理服务器，支持路径加密解密、订阅路径转发、CORS跨域处理、支付回调免验证等功能。
 
-部署教程 👉 [查看](https://github.com/codeman857/EZ-Encrypt-Middleware/wiki/aapanel-%E9%83%A8%E7%BD%B2%E6%95%99%E7%A8%8B)
+**[v1.3 完整部署教程（SSPanel、V3Board、XBoard）](docs/DEPLOY.md)**
+
+下文为传统转发模式。SSP 专用模式使用 `ACCESS_PANEL=ssp`，跳过 `API_PREFIX`，拒绝 `/api/*`。
 
 ## 功能特性
 
