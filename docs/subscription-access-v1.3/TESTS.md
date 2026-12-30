@@ -4,13 +4,13 @@
 
 ## 可复现结果
 
-运行环境为 Linux x86_64、PHP 8.4.29、PHPUnit 11.5.58、SQLite、Redis 7.4.2、Go 1.24.6、Flutter 3.38.9、Dart 3.10.8、Rust 1.101.0。客户端使用测试依赖与合成资源，构建有既有警告。下列 SHA 是包含代码的提交，文档提交在其后。
+运行环境为 Linux x86_64、PHP 8.4.29、PHPUnit 11.5.58、SQLite、MariaDB 11.8.9、Redis 7.4.2、Go 1.24.6、Flutter 3.38.9、Dart 3.10.8、Rust 1.101.0。客户端使用测试依赖与合成资源，构建有既有警告。下列 SHA 是包含代码的提交，文档提交在其后。
 
 | 仓库与代码版本 | 运行结果 | 覆盖范围 |
 |---|---|---|
-| v3board 37992f6 | PHPUnit 118 项，1012 断言，14 跳过，0 失败 | SQLite 真实 ServerService、控制器、ClashMeta 输出，原 NEXTIN 测试与新 V2 互操作 |
+| v3board 37992f6 | PHPUnit 118 项全部通过，1376 断言，0 跳过 | SQLite 真实 ServerService、控制器、ClashMeta 输出，原 NEXTIN 测试与新 V2 互操作 |
 | 网关 c9139da | Go proxy 三项测试通过，HTTP 合成联调通过，编译成功 | 直连与受信地址解析、头清理、签发分支、原始请求和响应 |
-| SSP 6d12480 | access、access_policy、device-sessions、node-subscriptions、node-visibility 通过 | Redis 签名和兑换、设备轮换与撤销、节点可见性、原输出回归 |
+| SSP e4b6e39 | access、access_policy、access_sessions、link-cleanup、device-sessions、node-subscriptions、node-visibility 通过 | Redis 签名和兑换、设备轮换与撤销、节点可见性、原输出回归 |
 | XB 插件 f3cb92c | 观察测试及 ZIP 校验通过 | 模拟钩子，开关不修改列表，UA 与身份交集、未知资源 |
 | Atlas 1.0 131b569 | 选定 Flutter 套件 1463 通过，1 跳过。另复跑 SSP 套件 177 通过，不重复计数 | Cookie、设备、代理、临时订阅、配置与网关请求，增量 Dart 分析通过 |
 | Atlas 2.0 e95f094 | 5 个 Rust 库共 1997 通过、6 忽略，CLI 和 OpenWrt 共 307 通过、13 忽略，TypeScript 构建检查通过 | 配置、面板、FFI、订阅、容灾、路由器与命令行共享逻辑 |
@@ -36,11 +36,22 @@
 | Go 到 PHP 向量 | 传输对端 127.0.0.1，签名地址 198.51.100.2 | 通过。篡改或错误对端拒绝 |
 | V3、SSP、XB 实站 | 未提供实际 TLS、CDN、NAT 与两个已知公网出口 | 未测，不能据此认定真实用户 IP 已端到端还原 |
 
+### 数据库补测
+
+- 首次 SQLite 环境的 PHPUnit 记录为 118 项、1012 断言、14 跳过。补齐 pdo_mysql、phpredis 和只监听独立 Unix 套接字的 MariaDB 后，开启独立 Redis 与 V2 互操作复跑全套。最终 118 项全部通过，包括原风控和流量重置集成测试。
+- V3 和 SSP 各建空白测试数据库。两个 subscription_access.sql 与 SSP device_sessions.sql 连续执行两次成功。SSP 原 link-cleanup.php 的预览、互斥锁、有效期边界、删除计数和幂等复跑通过。
+- 新增 test/access_sessions.php 使用真实 Eloquent、SSP 原会话驱动、MariaDB 临时表、Redis 和合成凭据。验证管理策略事务及审计、同名 UA 不提升身份、套餐和组筛选、全部 getSubinfo 条目的同票路径和 Clash 参数。两台设备分别取票，重复提交相同续期对恢复同一结果，轮换前的票据仍有效。撤销其中一台后该票被拒，另一台继续有效。传统 Cookie、Redis 驱动分别登录态取票并通过 Auth::logout 确认失效。本项使用服务调用和已验证测试向量，未替代完整 HTTP 登录。
+
 ## 复跑命令
 
 命令在对应仓库根目录运行。PHP 面板先安装各自锁文件中的测试依赖。新建独立临时 Redis，示例端口 16518，严禁指向业务库。Go 与 SSP 仓库为同级目录。网关测试脚本仅启动本机两个短时进程，使用合成数据。端口 18353、18354 需空闲。
 
 ```bash
+# 仅限无业务数据的本机一次性数据库，先建 ssp_test 库并启动隔离 Redis
+# V3 的既有集成测试需要该实例本地 root 可创建与回收临时测试库
+export GUARD_TEST_MYSQL_SOCKET=/path/to/disposable/mysql.sock
+export TRAFFIC_TEST_REDIS_PORT=16518 TEST_REDIS_PORT=16518
+export LINK_TEST_SOCKET="$GUARD_TEST_MYSQL_SOCKET" LINK_TEST_DB=ssp_test LINK_TEST_USER=root
 # V3Board，在独立 Python 测试环境安装可选互操作依赖
 python3 -m pip install pyhpke==0.6.5
 php -d zend.assertions=1 tests/access_policy.php
@@ -54,6 +65,8 @@ go build -o gateway .
 # SSPanel-Metron-Next
 TEST_REDIS_PORT=16518 php -d zend.assertions=1 test/access.php ../vector-test.json
 php -d zend.assertions=1 test/access_policy.php
+php -d zend.assertions=1 test/access_sessions.php
+php test/link-cleanup.php
 php test/device-sessions.php
 php test/node-subscriptions.php
 php test/node-visibility.php
@@ -83,7 +96,7 @@ pnpm exec tsc -b
 
 | 范围 | 下一轮应验证的条件 |
 |---|---|
-| 数据库和旧用户 | MySQL 迁移、重复导入、真实锁竞争、缺设备表、老会话升级、账密与二步验证、链接清理。SSP test/link-cleanup.php 缺 LINK_TEST_DB 未完成，PHPUnit 跳过项未列为通过 |
+| 数据库和旧用户 | 目标 MySQL 版本和历史数据量下的迁移、真实锁竞争、缺设备表、老会话升级、完整账密与二步验证、定时任务调度和备份恢复 |
 | 设备与重试 | 真实轮换丢包、并发续期、登出竞态、后台撤销、历史 Redis SID 在原驱动之外被删除、重新登录恢复，逐操作计数防止乘法重试。现有 SID 指纹和 TTL 不能证明外部直接删键会即时失效 |
 | 传输和缓存 | 多实例 Redis 中断、回源 TLS、WAF、挑战页、跨域重定向、全部镜像、冷启动、断网重启、配置切换飞行中响应、TTL 换票、真实 CDN 缓存隔离和 304、设备离线旧快照 |
 | 节点及模板 | 所有真实协议格式、动态组、订阅提供者、自定义脚本、原外部源集合、合作 iOS 接口、真实计费和节点后端 IP。当前样本不能覆盖任意部署模板和客户端本地覆盖项 |
