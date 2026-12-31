@@ -54,7 +54,7 @@ test -e .env || install -o root -g gemssp -m 0640 /dev/null .env
 
 以上为本机架构构建。异机构建需匹配目标 GOARCH（amd64 或 arm64）。不要在含生产密钥的目录运行 build.sh，它会复制 .env 到 dist/.env.example。
 
-## 4. 配置 SSP、V3Board 和 XBoard 实例
+## 4. 配置 SSP、V3Board、XBoard 和网站主题实例
 
 只部署一种面板时，复制对应的一整段到该实例的 `.env`。第 2 节的 SSP 数据库和 PHP 操作仅用于 SSP。V3Board 和 XBoard 请按下方各自的面板步骤准备。三站并行时，从第 3 节安装命令开始，按表替换目录、系统用户、服务名和端口。第 5、6、8、9 节中的命令也要同步替换。
 
@@ -227,6 +227,128 @@ ALLOWED_PAYMENT_NOTIFY_PATHS=
 - 每台面板在非公开路径 `storage/app/xb-access.json` 写入[信任配置](subscription-access-v1.3/examples/xb-access.json)。origin 填 https://xb-gw.example.com ，不带 /gw 或尾斜杠。site 与后台一致，peers 填面板实际看到的网关对端 IP，keys.edge01.k01 填 XB 网关 ACCESS_SECRET。仅允许运行账号读取。
 - [客户端 apiSettings](subscription-access-v1.3/examples/xb-client.json) 的 urls 指向上述 origin，key 填 XB 的 AES_KEY，path 填 /gw，subscriptionPrefix 填 /sub。
 - GET /api/v1/user/getSubscribe 和独立池下载必须保留单个非空 User-Agent。下载解密路径为 /sub/xb-access/oa1. 加 64 位小写十六进制票据，不带查询参数。普通登录成功不能证明独立池验签通过。
+
+### 4.4 网站主题独立部署（传统加密模式）
+
+适用于 wmsxwd-theme 和启用加密路径的 xbnext-theme。只部署主题时，从第 3 节完成编译后直接执行本节，无需为主题导入订阅表或启用签票。已有客户端网关继续运行，勿清空其 ACCESS_PANEL。每个后端站点单独部署一份，第二站另选用户、目录、端口、域名和密钥。
+
+| 用途 | 示例 | 填写位置 |
+|---|---|---|
+| 用户浏览器打开的主题 | https://www.example.com | 两项 CORS 配置 |
+| 主题请求的独立入口 | https://theme-api.example.com | 主题 urls、Nginx HTTPS 站点 |
+| 真实面板 | https://origin.example.com | BACKEND_API_URL，避免回指入口 |
+| 本机进程 | 127.0.0.1:18357 | PORT、Nginx 上游 |
+
+#### ① 安装主题实例
+
+在第 3 节编译出 gateway 的目录以 root 执行。已有二进制时按第 9 节更新，保留原配置。
+
+```bash
+set -eu
+id -u gemtheme >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin gemtheme
+install -d -o root -g gemtheme -m 0750 /opt/gem-theme
+test -e /opt/gem-theme/gateway || install -o root -g gemtheme -m 0750 gateway /opt/gem-theme/gateway
+test -e /opt/gem-theme/.env || install -o root -g gemtheme -m 0640 /dev/null /opt/gem-theme/.env
+```
+
+编辑 `/opt/gem-theme/.env`，替换域名和 AES_KEY。检查启动环境中没有继承其他服务的 ACCESS_PANEL 或密钥，已有环境变量会覆盖文件值。
+
+```dotenv
+# Nginx 与网关同机，仅监听 IPv4 回环
+LISTEN_HOST=127.0.0.1
+# 本实例监听端口，与 Nginx proxy_pass 一致
+PORT=18357
+# 面板回源根地址，保留实际子目录，末尾不加斜杠，不含 API 前缀
+BACKEND_API_URL=https://origin.example.com
+# 公网入口路径，对应主题 middleware.path 和 Nginx 入口
+PATH_PREFIX=/api
+# 传统模式会拼此前缀，主题加密前只传 /user/info 等相对路径
+API_PREFIX=/api/v1
+# 完整订阅路径的标记，按主题约定配置，转发时去掉 /sub
+SUBSCRIPTION_PREFIX=/sub
+# 必填，与主题实际加密密钥一致，不能用签名密钥或照抄占位符
+AES_KEY=REPLACE_16_ASCII
+# 必须留空，启用传统加密转发，不启用面板签名
+ACCESS_PANEL=
+# 不绑定可信签名站点
+ACCESS_SITE=
+# 不声明可信网关身份
+ACCESS_GATEWAY=
+# 不选择签名密钥版本
+ACCESS_KID=
+# 不配置服务端签名密钥，禁止复制客户端网关的值
+ACCESS_SECRET=
+# 仅信任直接上游 Nginx，由它覆盖 X-Edge-IP，多段用英文逗号分隔
+ACCESS_PROXY_CIDRS=127.0.0.1/32
+# 仅 Cloudflare 直接连接 Go 时填写可信网段，经过 Nginx 时留空
+ACCESS_CF_CIDRS=
+# 传统转发不使用签名路由白名单，留空
+ACCESS_ROUTES=
+# 填浏览器来源以启用下方白名单，星号会放行全部来源
+CORS_ORIGIN=https://www.example.com
+# 实际允许的 Origin，含协议，不含路径，多项用英文逗号分隔
+ALLOWED_ORIGINS=https://www.example.com
+# 加密请求回源超时，单位毫秒，30000 为 30 秒
+REQUEST_TIMEOUT=30000
+# 请求日志开关，生产关闭以免记录敏感路径
+ENABLE_LOGGING=false
+# 调试模式，生产关闭
+DEBUG_MODE=false
+# 免加密支付回调的精确路径，多个用英文逗号分隔，走原站时留空
+ALLOWED_PAYMENT_NOTIFY_PATHS=
+```
+
+#### ② 启动与反向代理
+
+- **aaPanel Supervisor**：按 5.1 添加一条记录，名称 `gem-theme`，用户 `gemtheme`，运行目录 `/opt/gem-theme`，启动命令 `/opt/gem-theme/gateway`，进程数 1。权限检查脚本用 `panel=theme`。
+- **systemd**：也可复制 5.2 的模板，将文件名、目录和命令中的 gem-ssp 全部改为 gem-theme，gemssp 改为 gemtheme，描述改为 Theme。仅启用一种守护方式。
+- **Nginx**：为 theme-api.example.com 单独建 HTTPS 站点，将以下配置放入其 server 块。保留证书验证路径，按第 6 节检查并重载。不要把此规则加到面板原生 /api/ 入口。使用 CDN 时先按第 6 节还原真实 IP。
+
+```nginx
+location ^~ /api/ {
+    access_log off;
+    proxy_pass http://127.0.0.1:18357;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Connection "";
+    proxy_set_header X-Edge-IP $remote_addr;
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header CF-Connecting-IP "";
+    proxy_next_upstream off;
+    proxy_cache off;
+    proxy_redirect off;
+}
+```
+
+保留 Origin、X-IV、Authorization 和 OPTIONS。不要重复加 CORS 响应头。传统模式不提供可信签名，面板仍须执行用户鉴权，勿将主题出口授予客户端专属权限。
+
+#### ③ 修改主题配置
+
+先备份原文件。只合并对应字段，保留其他配置。urls 仅填 HTTPS 来源，路径单独填。前端参数公开可见。
+
+- **wmsxwd-theme**：在 middleware.json 设置 middleware.enabled 为 true、middleware.urls 为 `["https://theme-api.example.com"]`、middleware.path 为 `/api`。AES_KEY 沿用主题构建时的值。新增未授权域名时，在**主题站点提供 middleware.json 的响应**中加入下方授权头，已有授权来源用空格追加保留。检查 CDN 未剥离该头。
+- **xbnext-theme**：在 theme.json 的 middleware 中设置相同的 enabled、urls 和 path，并将 key 设为与本实例 AES_KEY 一致的 16 位十六进制字符串。空 key 会走明文路径，无法通过此入口。不要把服务端 ACCESS_SECRET 写入任一主题。
+
+```nginx
+# 仅用于 wmsxwd-theme 的 middleware.json 响应
+add_header X-Theme-Origins "https://theme-api.example.com" always;
+```
+
+#### ④ 验收与撤回
+
+```bash
+curl -i http://127.0.0.1:18357/api/probe
+curl -i -X OPTIONS https://theme-api.example.com/api/probe \
+  -H 'Origin: https://www.example.com' \
+  -H 'Access-Control-Request-Method: POST' \
+  -H 'Access-Control-Request-Headers: authorization,content-type,x-iv'
+```
+
+第一条应报 400 缺少 X-IV。第二条应返回成功状态、匹配主题的 Access-Control-Allow-Origin 和允许的请求头。用浏览器网络面板确认实际请求走新入口，逐项测试游客配置、登录、用户信息、套餐、测试订单、工单和普通订阅，复查原客户端仍可用。400 先查密钥和 X-IV，403 查来源及面板权限，404 查路径重复和签名模式，502 查进程与回源。
+
+异常时还原主题 JSON 和原授权头，刷新 CDN 及浏览器缓存，确认流量切回旧入口后仅停止 gem-theme。订单状态不明时先查单，避免重复提交。
 
 ## 5. 启动网关（两种方式选一种）
 
